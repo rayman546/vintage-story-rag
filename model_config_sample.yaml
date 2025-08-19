@@ -1,0 +1,36 @@
+# Vintage Story RAG Model Configuration
+# This file demonstrates all available configuration options
+
+models:
+  embedding:
+    name: "all-MiniLM-L6-v2"  # Fast, small embedding model
+    device: "auto"  # auto, cpu, cuda
+    backend: "pytorch"  # pytorch, onnx, openvino
+    
+  reranker:
+    name: "cross-encoder/ms-marco-MiniLM-L6-v2"  # Fast reranking model
+    device: "auto"  # auto, cpu, cuda
+    backend: "pytorch"  # pytorch, onnx, openvino
+    
+  generation:
+    lm_studio_url: "http://localhost:1234/v1"  # LM Studio API endpoint
+    model_name: "qwen3-4b-instruct"  # Model name in LM Studio
+    api_key: "lm-studio"  # API key (LM Studio doesn't require real key)
+    temperature: 0.7  # Generation temperature (0.0-2.0)
+    max_tokens: 500  # Maximum tokens to generate
+    top_p: 0.8  # Top-p sampling (0.0-1.0)
+
+retrieval:
+  k: 10  # Number of documents to retrieve
+  rerank_k: 5  # Number of documents to rerank
+
+performance:
+  enable_warnings: true  # Show performance warnings
+  target_latency_ms: 100.0  # Target response time in milliseconds
+  memory_limit_mb: 4096  # Memory limit in megabytes
+
+# Alternative flat configuration format:
+# embedding_model: "all-MiniLM-L6-v2"
+# reranker_model: "cross-encoder/ms-marco-MiniLM-L6-v2"
+# lm_studio_url: "http://localhost:1234/v1"
+# lm_studio_model: "qwen3-4b-instruct"

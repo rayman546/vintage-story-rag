@@ -1,0 +1,30 @@
+# Speed-Optimized Configuration
+# This configuration prioritizes fast response times over quality
+# Suitable for real-time applications where sub-100ms responses are critical
+
+models:
+  embedding:
+    name: "all-MiniLM-L6-v2"  # Fastest embedding model
+    device: "cuda"  # Use GPU for maximum speed
+    backend: "onnx"  # ONNX backend for optimized inference
+    
+  reranker:
+    name: "cross-encoder/ms-marco-MiniLM-L6-v2"  # Fastest reranker
+    device: "cuda"  # Use GPU for maximum speed
+    backend: "onnx"  # ONNX backend for optimized inference
+    
+  generation:
+    lm_studio_url: "http://localhost:1234/v1"
+    model_name: "qwen3-4b-instruct"  # Balanced model
+    temperature: 0.3  # Lower temperature for faster, more deterministic responses
+    max_tokens: 300  # Shorter responses for speed
+    top_p: 0.9  # Higher top_p for faster sampling
+
+retrieval:
+  k: 8  # Fewer documents to retrieve for speed
+  rerank_k: 3  # Fewer documents to rerank for speed
+
+performance:
+  enable_warnings: true
+  target_latency_ms: 50.0  # Aggressive latency target
+  memory_limit_mb: 2048  # Conservative memory limit

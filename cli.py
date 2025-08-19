@@ -17,6 +17,7 @@ from typing import Optional, Dict, Any
 from query_engine import VintageStoryQueryEngine
 from error_handling import get_error_handler, validate_query_input, run_health_check
 from performance_monitor import PerformanceMonitor, MonitoredQueryEngine
+from model_config import ModelConfiguration, ModelRegistry, ConfigurationLoader, ValidationResult
 from loguru import logger
 
 # Global engine instance for ask() function
@@ -28,7 +29,8 @@ def ask(query: str, verbose: bool = False, use_llm: bool = True,
         fast_mode: bool = False,
         vector_store_dir: str = "chroma_vs_wiki",
         lm_studio_url: str = "http://localhost:1234/v1",
-        model: str = "qwen3-4b-instruct") -> Dict[str, Any]:
+        model: str = "qwen3-4b-instruct",
+        model_config: Optional[ModelConfiguration] = None) -> Dict[str, Any]:
     """
     Simple ask() function interface for automation and programmatic access.
     
@@ -85,11 +87,25 @@ def ask(query: str, verbose: bool = False, use_llm: bool = True,
                 )
                 
                 # Initialize query engine
-                base_engine = VintageStoryQueryEngine(
-                    vector_store_dir=vector_store_dir,
-                    lm_studio_base_url=lm_studio_url,
-                    lm_studio_model=model
-                )
+                if model_config:
+                    base_engine = VintageStoryQueryEngine(
+                        vector_store_dir=vector_store_dir,
+                        embedding_model_name=model_config.embedding_model,
+                        reranker_model_name=model_config.reranker_model,
+                        retrieval_k=model_config.retrieval_k,
+                        rerank_k=model_config.rerank_k,
+                        lm_studio_base_url=model_config.lm_studio_url,
+                        lm_studio_model=model_config.lm_studio_model,
+                        llm_temperature=model_config.llm_temperature,
+                        llm_max_tokens=model_config.llm_max_tokens,
+                        llm_top_p=model_config.llm_top_p
+                    )
+                else:
+                    base_engine = VintageStoryQueryEngine(
+                        vector_store_dir=vector_store_dir,
+                        lm_studio_base_url=lm_studio_url,
+                        lm_studio_model=model
+                    )
                 
                 # Wrap with monitoring
                 monitored_engine = MonitoredQueryEngine(base_engine, _global_monitor)
@@ -195,6 +211,59 @@ def ask(query: str, verbose: bool = False, use_llm: bool = True,
         }
 
 
+def list_available_models(model_type: Optional[str] = None) -> None:
+    """
+    Display available models with metadata.
+    
+    Args:
+        model_type: Optional filter by model type ("embedding", "reranker", "generation")
+    """
+    registry = ModelRegistry()
+    
+    print("📋 Available Models")
+    print("=" * 50)
+    
+    model_types = [model_type] if model_type else ["embedding", "reranker", "generation"]
+    
+    for mtype in model_types:
+        models = registry.get_models_by_type(mtype)
+        if not models:
+            continue
+            
+        print(f"\n🔧 {mtype.title()} Models:")
+        print("-" * 30)
+        
+        for name, info in models.items():
+            # Status indicators
+            size_icon = {"small": "🟢", "medium": "🟡", "large": "🔴"}.get(info.size.value, "⚪")
+            speed_icon = {"fast": "⚡", "medium": "🚀", "slow": "🐌"}.get(info.speed.value, "❓")
+            
+            print(f"\n  {size_icon} {speed_icon} {name}")
+            print(f"    Size: {info.size.value.title()} ({info.memory_mb}MB)")
+            print(f"    Speed: {info.speed.value.title()}")
+            
+            if info.dimensions:
+                print(f"    Dimensions: {info.dimensions}")
+            if info.max_sequence_length:
+                print(f"    Max Length: {info.max_sequence_length} tokens")
+            if info.avg_latency_ms:
+                print(f"    Avg Latency: {info.avg_latency_ms:.1f}ms")
+            
+            if info.description:
+                print(f"    Description: {info.description}")
+            
+            if info.recommended_use_cases:
+                print(f"    Use Cases: {', '.join(info.recommended_use_cases[:2])}")
+            
+            if info.performance_notes:
+                print(f"    Notes: {info.performance_notes[0]}")
+    
+    print(f"\n💡 Legend:")
+    print(f"  🟢 Small   🟡 Medium   🔴 Large   (Memory usage)")
+    print(f"  ⚡ Fast    🚀 Medium   🐌 Slow    (Processing speed)")
+    print(f"\n📖 Use --embedding-model, --reranker-model, or --model to specify models")
+
+
 def run_benchmark(engine: VintageStoryQueryEngine, args) -> None:
     """
     Run performance benchmark with a set of test queries.
@@ -295,6 +364,10 @@ Examples:
   python cli.py "How do I make steel?"
   python cli.py "What animals can I domesticate?" --verbose
   python cli.py "How do I mine copper ore?" --llm
+  python cli.py "How do I make steel?" --embedding-model all-mpnet-base-v2
+  python cli.py "How do I make steel?" --reranker-model cross-encoder/ms-marco-MiniLM-L12-v2
+  python cli.py "How do I make steel?" --config-file model_config.yaml
+  python cli.py --list-models
         """
     )
     
@@ -332,6 +405,52 @@ Examples:
         "--model",
         default="qwen3-4b-instruct",
         help="Model name for LM Studio (default: qwen3-4b-instruct)"
+    )
+    
+    # Model configuration arguments
+    parser.add_argument(
+        "--embedding-model",
+        help="Embedding model name (default: all-MiniLM-L6-v2)"
+    )
+    
+    parser.add_argument(
+        "--embedding-device",
+        choices=["auto", "cpu", "cuda"],
+        help="Device for embedding model (auto, cpu, cuda)"
+    )
+    
+    parser.add_argument(
+        "--embedding-backend",
+        choices=["pytorch", "onnx", "openvino"],
+        help="Backend for embedding model (pytorch, onnx, openvino)"
+    )
+    
+    parser.add_argument(
+        "--reranker-model",
+        help="Reranking model name (default: cross-encoder/ms-marco-MiniLM-L6-v2)"
+    )
+    
+    parser.add_argument(
+        "--reranker-device",
+        choices=["auto", "cpu", "cuda"],
+        help="Device for reranking model (auto, cpu, cuda)"
+    )
+    
+    parser.add_argument(
+        "--reranker-backend",
+        choices=["pytorch", "onnx", "openvino"],
+        help="Backend for reranking model (pytorch, onnx, openvino)"
+    )
+    
+    parser.add_argument(
+        "--config-file",
+        help="Path to YAML configuration file"
+    )
+    
+    parser.add_argument(
+        "--list-models",
+        action="store_true",
+        help="List available models with metadata and exit"
     )
     
     parser.add_argument(
@@ -390,6 +509,56 @@ Examples:
     )
     
     args = parser.parse_args()
+    
+    # Handle --list-models command
+    if args.list_models:
+        list_available_models()
+        return
+    
+    # Load model configuration from multiple sources
+    try:
+        config_loader = ConfigurationLoader()
+        
+        # Prepare CLI arguments for configuration
+        cli_config = {}
+        if args.embedding_model:
+            cli_config['embedding_model'] = args.embedding_model
+        if args.embedding_device:
+            cli_config['embedding_device'] = args.embedding_device
+        if args.embedding_backend:
+            cli_config['embedding_backend'] = args.embedding_backend
+        if args.reranker_model:
+            cli_config['reranker_model'] = args.reranker_model
+        if args.reranker_device:
+            cli_config['reranker_device'] = args.reranker_device
+        if args.reranker_backend:
+            cli_config['reranker_backend'] = args.reranker_backend
+        if hasattr(args, 'lm_studio_url'):
+            cli_config['lm_studio_url'] = args.lm_studio_url
+        if hasattr(args, 'model'):
+            cli_config['lm_studio_model'] = args.model
+        
+        # Load configuration with CLI args taking precedence
+        model_config = config_loader.load_configuration(
+            cli_args=cli_config if cli_config else None,
+            config_file_path=args.config_file
+        )
+        
+        if not args.quiet:
+            print(f"🔧 Model Configuration:")
+            print(f"  Embedding: {model_config.embedding_model} ({model_config.embedding_backend.value})")
+            print(f"  Reranker: {model_config.reranker_model} ({model_config.reranker_backend.value})")
+            print(f"  Generation: {model_config.lm_studio_model} @ {model_config.lm_studio_url}")
+            if model_config.config_source != "default":
+                print(f"  Source: {model_config.config_source}")
+            print()
+        
+    except Exception as e:
+        print(f"❌ Configuration loading failed: {e}")
+        if args.verbose:
+            import traceback
+            traceback.print_exc()
+        sys.exit(1)
     
     # Run health check first
     if not args.quiet:
@@ -480,11 +649,18 @@ Examples:
             enable_real_time_monitoring=True
         )
         
-        # Initialize base query engine
+        # Initialize base query engine with model configuration
         base_engine = VintageStoryQueryEngine(
             vector_store_dir=args.vector_store_dir,
-            lm_studio_base_url=args.lm_studio_url,
-            lm_studio_model=args.model
+            embedding_model_name=model_config.embedding_model,
+            reranker_model_name=model_config.reranker_model,
+            retrieval_k=model_config.retrieval_k,
+            rerank_k=model_config.rerank_k,
+            lm_studio_base_url=model_config.lm_studio_url,
+            lm_studio_model=model_config.lm_studio_model,
+            llm_temperature=model_config.llm_temperature,
+            llm_max_tokens=model_config.llm_max_tokens,
+            llm_top_p=model_config.llm_top_p
         )
         
         # Wrap with monitoring

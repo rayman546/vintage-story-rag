@@ -34,6 +34,9 @@ from loguru import logger
 # Import our ingestion engine
 from ingest import VintageStoryRAGIngester
 
+# Import model configuration
+from model_config import ModelConfiguration
+
 
 @dataclass
 class QueryResult:
@@ -82,6 +85,7 @@ class VintageStoryQueryEngine:
     - Cross-encoder reranking for top-5 selection
     - Context assembly with source attribution
     - Local LLM inference via LM Studio
+    - Runtime model switching capabilities
     """
     
     def __init__(
@@ -95,7 +99,8 @@ class VintageStoryQueryEngine:
         lm_studio_model: str = "qwen3-4b-instruct",
         llm_temperature: float = 0.7,
         llm_max_tokens: int = 500,
-        llm_top_p: float = 0.8
+        llm_top_p: float = 0.8,
+        model_config: Optional[ModelConfiguration] = None
     ):
         """
         Initialize the query processing engine.
@@ -111,6 +116,7 @@ class VintageStoryQueryEngine:
             llm_temperature: Temperature for LLM generation
             llm_max_tokens: Maximum tokens for LLM response
             llm_top_p: Top-p value for LLM generation
+            model_config: Optional ModelConfiguration object for advanced configuration
         """
         self.vector_store_dir = Path(vector_store_dir)
         self.embedding_model_name = embedding_model_name
@@ -127,6 +133,37 @@ class VintageStoryQueryEngine:
         
         # Get error handler for comprehensive error handling
         self.error_handler = get_error_handler()
+        
+        # Initialize model configuration
+        if model_config:
+            self.model_config = model_config
+        else:
+            # Create default configuration from parameters
+            from model_config import ModelConfiguration, ModelBackend
+            self.model_config = ModelConfiguration(
+                embedding_model=embedding_model_name,
+                reranker_model=reranker_model_name,
+                lm_studio_url=lm_studio_base_url,
+                lm_studio_model=lm_studio_model,
+                llm_temperature=llm_temperature,
+                llm_max_tokens=llm_max_tokens,
+                llm_top_p=llm_top_p,
+                retrieval_k=retrieval_k,
+                rerank_k=rerank_k
+            )
+        
+        # Initialize model registry and validator for runtime switching
+        from model_config import ModelRegistry
+        from model_validator import ModelValidator
+        from model_switcher import ModelSwitcher
+        
+        self.model_registry = ModelRegistry()
+        self.model_validator = ModelValidator(self.model_registry)
+        self.model_switcher = ModelSwitcher(self.model_registry, self.model_validator)
+        
+        # Register callbacks for model switching events
+        self.model_switcher.register_callback("after_switch", self._on_model_switched)
+        self.model_switcher.register_callback("on_error", self._on_model_switch_error)
         
         # Initialize models with error handling
         self._initialize_models()
@@ -146,16 +183,37 @@ class VintageStoryQueryEngine:
     @with_error_handling("embedding_model_initialization", ErrorSeverity.CRITICAL)
     def _initialize_embedding_model(self):
         """Initialize embedding model with error handling."""
-        logger.info(f"Loading embedding model: {self.embedding_model_name}")
-        self.embedding_model = SentenceTransformer(self.embedding_model_name)
+        logger.info(f"Loading embedding model: {self.model_config.embedding_model}")
+        self.embedding_model = SentenceTransformer(
+            self.model_config.embedding_model,
+            device=self.model_config.embedding_device,
+            backend=self.model_config.embedding_backend.value if hasattr(self.model_config.embedding_backend, 'value') else self.model_config.embedding_backend
+        )
+        self.embedding_model.model_name = self.model_config.embedding_model
+        
+        # Register with model switcher
+        from model_switcher import ModelType
+        self.model_switcher._current_models[ModelType.EMBEDDING] = self.embedding_model
+        self.model_switcher._current_config = self.model_config
+        
         self.error_handler.service_health.embedding_model = ServiceStatus.HEALTHY
         logger.info(f"✅ Embedding model loaded successfully")
     
     @with_error_handling("reranker_model_initialization", ErrorSeverity.HIGH)
     def _initialize_reranker_model(self):
         """Initialize reranker model with error handling."""
-        logger.info(f"Loading reranker model: {self.reranker_model_name}")
-        self.reranker = CrossEncoder(self.reranker_model_name)
+        logger.info(f"Loading reranker model: {self.model_config.reranker_model}")
+        self.reranker = CrossEncoder(
+            self.model_config.reranker_model,
+            device=self.model_config.reranker_device,
+            backend=self.model_config.reranker_backend.value if hasattr(self.model_config.reranker_backend, 'value') else self.model_config.reranker_backend
+        )
+        self.reranker.model_name = self.model_config.reranker_model
+        
+        # Register with model switcher
+        from model_switcher import ModelType
+        self.model_switcher._current_models[ModelType.RERANKER] = self.reranker
+        
         self.error_handler.service_health.reranker_model = ServiceStatus.HEALTHY
         logger.info(f"✅ Reranker model loaded successfully")
     
@@ -177,11 +235,20 @@ class VintageStoryQueryEngine:
             self.reranker = None  # Will skip reranking
         
         # Initialize LM Studio client
-        logger.info(f"Initializing LM Studio client: {self.lm_studio_base_url}")
+        logger.info(f"Initializing LM Studio client: {self.model_config.lm_studio_url}")
         self.llm_client = OpenAI(
-            base_url=self.lm_studio_base_url,
-            api_key="lm-studio"  # LM Studio doesn't require a real API key
+            base_url=self.model_config.lm_studio_url,
+            api_key=self.model_config.lm_studio_api_key
         )
+        
+        # Register generation model with switcher
+        from model_switcher import ModelType
+        class GenerationModelPlaceholder:
+            def __init__(self, model_name: str):
+                self.model_name = model_name
+                self.model_type = "generation"
+        
+        self.model_switcher._current_models[ModelType.GENERATION] = GenerationModelPlaceholder(self.model_config.lm_studio_model)
     
     def _initialize_vector_store(self):
         """Initialize vector store with comprehensive validation."""
@@ -623,6 +690,189 @@ class VintageStoryQueryEngine:
         except Exception as e:
             logger.warning(f"⚠️ Offline verification failed: {e}")
             logger.debug("Continuing without offline verification")
+    
+    def _on_model_switched(self, model_type, old_model_name: str, new_model_name: str, success: bool):
+        """Callback for when a model is switched."""
+        if success:
+            logger.info(f"Model switch completed: {model_type.value} {old_model_name} -> {new_model_name}")
+            
+            # Update our model references
+            from model_switcher import ModelType
+            if model_type == ModelType.EMBEDDING:
+                self.embedding_model = self.model_switcher._current_models[ModelType.EMBEDDING]
+                self.embedding_model_name = new_model_name
+            elif model_type == ModelType.RERANKER:
+                self.reranker = self.model_switcher._current_models[ModelType.RERANKER]
+                self.reranker_model_name = new_model_name
+            elif model_type == ModelType.GENERATION:
+                # Update LLM client configuration
+                self.lm_studio_model = new_model_name
+                self.model_config.lm_studio_model = new_model_name
+        else:
+            logger.error(f"Model switch failed: {model_type.value} -> {new_model_name}")
+    
+    def _on_model_switch_error(self, model_type, new_model_name: str, error: str):
+        """Callback for when a model switch fails."""
+        logger.error(f"Model switch error for {model_type.value} -> {new_model_name}: {error}")
+        
+        # Update service health if needed
+        from model_switcher import ModelType
+        if model_type == ModelType.EMBEDDING:
+            self.error_handler.service_health.embedding_model = ServiceStatus.DEGRADED
+        elif model_type == ModelType.RERANKER:
+            self.error_handler.service_health.reranker_model = ServiceStatus.DEGRADED
+    
+    def switch_embedding_model(self, new_model_name: str, device: Optional[str] = None, 
+                              backend: Optional[str] = None, force: bool = False) -> str:
+        """
+        Switch the embedding model at runtime.
+        
+        Args:
+            new_model_name: Name of the new embedding model
+            device: Device to load model on (auto, cpu, cuda)
+            backend: Backend to use (pytorch, onnx, openvino)
+            force: Force switch even with validation warnings
+            
+        Returns:
+            Operation ID for tracking progress
+        """
+        # Update configuration
+        new_config = ModelConfiguration(
+            embedding_model=new_model_name,
+            embedding_device=device or self.model_config.embedding_device,
+            embedding_backend=backend or self.model_config.embedding_backend,
+            reranker_model=self.model_config.reranker_model,
+            reranker_device=self.model_config.reranker_device,
+            reranker_backend=self.model_config.reranker_backend,
+            lm_studio_url=self.model_config.lm_studio_url,
+            lm_studio_model=self.model_config.lm_studio_model,
+            lm_studio_api_key=self.model_config.lm_studio_api_key,
+            llm_temperature=self.model_config.llm_temperature,
+            llm_max_tokens=self.model_config.llm_max_tokens,
+            llm_top_p=self.model_config.llm_top_p,
+            retrieval_k=self.model_config.retrieval_k,
+            rerank_k=self.model_config.rerank_k,
+            enable_performance_warnings=self.model_config.enable_performance_warnings,
+            performance_target_ms=self.model_config.performance_target_ms,
+            memory_limit_mb=self.model_config.memory_limit_mb
+        )
+        
+        from model_switcher import ModelType
+        return self.model_switcher.switch_model(ModelType.EMBEDDING, new_model_name, new_config, force)
+    
+    def switch_reranker_model(self, new_model_name: str, device: Optional[str] = None, 
+                             backend: Optional[str] = None, force: bool = False) -> str:
+        """
+        Switch the reranker model at runtime.
+        
+        Args:
+            new_model_name: Name of the new reranker model
+            device: Device to load model on (auto, cpu, cuda)
+            backend: Backend to use (pytorch, onnx, openvino)
+            force: Force switch even with validation warnings
+            
+        Returns:
+            Operation ID for tracking progress
+        """
+        # Update configuration
+        new_config = ModelConfiguration(
+            embedding_model=self.model_config.embedding_model,
+            embedding_device=self.model_config.embedding_device,
+            embedding_backend=self.model_config.embedding_backend,
+            reranker_model=new_model_name,
+            reranker_device=device or self.model_config.reranker_device,
+            reranker_backend=backend or self.model_config.reranker_backend,
+            lm_studio_url=self.model_config.lm_studio_url,
+            lm_studio_model=self.model_config.lm_studio_model,
+            lm_studio_api_key=self.model_config.lm_studio_api_key,
+            llm_temperature=self.model_config.llm_temperature,
+            llm_max_tokens=self.model_config.llm_max_tokens,
+            llm_top_p=self.model_config.llm_top_p,
+            retrieval_k=self.model_config.retrieval_k,
+            rerank_k=self.model_config.rerank_k,
+            enable_performance_warnings=self.model_config.enable_performance_warnings,
+            performance_target_ms=self.model_config.performance_target_ms,
+            memory_limit_mb=self.model_config.memory_limit_mb
+        )
+        
+        from model_switcher import ModelType
+        return self.model_switcher.switch_model(ModelType.RERANKER, new_model_name, new_config, force)
+    
+    def switch_generation_model(self, new_model_name: str, lm_studio_url: Optional[str] = None, 
+                               force: bool = False) -> str:
+        """
+        Switch the generation model at runtime.
+        
+        Args:
+            new_model_name: Name of the new generation model in LM Studio
+            lm_studio_url: Optional new LM Studio URL
+            force: Force switch even with validation warnings
+            
+        Returns:
+            Operation ID for tracking progress
+        """
+        # Update configuration
+        new_config = ModelConfiguration(
+            embedding_model=self.model_config.embedding_model,
+            embedding_device=self.model_config.embedding_device,
+            embedding_backend=self.model_config.embedding_backend,
+            reranker_model=self.model_config.reranker_model,
+            reranker_device=self.model_config.reranker_device,
+            reranker_backend=self.model_config.reranker_backend,
+            lm_studio_url=lm_studio_url or self.model_config.lm_studio_url,
+            lm_studio_model=new_model_name,
+            lm_studio_api_key=self.model_config.lm_studio_api_key,
+            llm_temperature=self.model_config.llm_temperature,
+            llm_max_tokens=self.model_config.llm_max_tokens,
+            llm_top_p=self.model_config.llm_top_p,
+            retrieval_k=self.model_config.retrieval_k,
+            rerank_k=self.model_config.rerank_k,
+            enable_performance_warnings=self.model_config.enable_performance_warnings,
+            performance_target_ms=self.model_config.performance_target_ms,
+            memory_limit_mb=self.model_config.memory_limit_mb
+        )
+        
+        from model_switcher import ModelType
+        operation_id = self.model_switcher.switch_model(ModelType.GENERATION, new_model_name, new_config, force)
+        
+        # Update LLM client if URL changed
+        if lm_studio_url and lm_studio_url != self.model_config.lm_studio_url:
+            self.llm_client = OpenAI(
+                base_url=lm_studio_url,
+                api_key=self.model_config.lm_studio_api_key
+            )
+        
+        return operation_id
+    
+    def get_model_switching_status(self, operation_id: Optional[str] = None):
+        """
+        Get status of model switching operations.
+        
+        Args:
+            operation_id: Specific operation ID, or None for all operations
+            
+        Returns:
+            Switching progress information
+        """
+        return self.model_switcher.get_switching_status(operation_id)
+    
+    def get_current_models(self) -> Dict[str, Optional[str]]:
+        """
+        Get currently loaded model names.
+        
+        Returns:
+            Dict mapping model types to model names
+        """
+        return self.model_switcher.get_current_models()
+    
+    def get_model_memory_status(self) -> Dict[str, Any]:
+        """
+        Get current model memory usage status.
+        
+        Returns:
+            Dictionary with memory usage information
+        """
+        return self.model_switcher.get_memory_status()
     
     def get_offline_status(self) -> Dict[str, Any]:
         """

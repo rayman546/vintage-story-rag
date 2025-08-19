@@ -1,0 +1,30 @@
+# Production Configuration
+# This configuration is optimized for production deployment
+# Balances performance, quality, and resource usage for production workloads
+
+models:
+  embedding:
+    name: "all-MiniLM-L6-v2"  # Proven, reliable model
+    device: "cuda"  # Use GPU in production
+    backend: "onnx"  # ONNX for production optimization
+    
+  reranker:
+    name: "cross-encoder/ms-marco-MiniLM-L6-v2"  # Reliable reranker
+    device: "cuda"  # Use GPU in production
+    backend: "onnx"  # ONNX for production optimization
+    
+  generation:
+    lm_studio_url: "http://localhost:1234/v1"
+    model_name: "qwen3-4b-instruct"
+    temperature: 0.7  # Balanced temperature
+    max_tokens: 500  # Standard response length
+    top_p: 0.8  # Balanced sampling
+
+retrieval:
+  k: 10  # Standard retrieval count
+  rerank_k: 5  # Standard reranking count
+
+performance:
+  enable_warnings: false  # Disable warnings in production
+  target_latency_ms: 100.0  # Production SLA target
+  memory_limit_mb: 6144  # Production memory allocation

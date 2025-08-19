@@ -27,11 +27,15 @@ from pydantic import BaseModel, Field
 from query_engine import VintageStoryQueryEngine, LLMResponse
 from error_handling import get_error_handler, validate_query_input, run_health_check
 from performance_monitor import PerformanceMonitor, MonitoredQueryEngine
+from model_config import ModelConfiguration, ModelRegistry, ConfigurationLoader, ModelInfo
+from model_validator import ModelValidator
 from loguru import logger
 
 # Global instances
 query_engine: Optional[VintageStoryQueryEngine] = None
 performance_monitor: Optional[PerformanceMonitor] = None
+model_registry: Optional[ModelRegistry] = None
+current_model_config: Optional[ModelConfiguration] = None
 
 
 @asynccontextmanager
@@ -48,10 +52,19 @@ async def lifespan(app: FastAPI):
         # Initialize error handler
         error_handler = get_error_handler()
         
-        # Configuration
+        # Initialize model registry and configuration
+        global model_registry, current_model_config
+        model_registry = ModelRegistry()
+        
+        # Load model configuration from multiple sources
+        config_loader = ConfigurationLoader()
+        current_model_config = config_loader.load_configuration()
+        logger.info(f"✅ Model configuration loaded from: {current_model_config.config_source}")
+        
+        # Configuration (use model config values)
         vector_store_dir = os.getenv("VECTOR_STORE_DIR", "chroma_vs_wiki")
-        lm_studio_url = os.getenv("LM_STUDIO_URL", "http://localhost:1234/v1")
-        lm_studio_model = os.getenv("LM_STUDIO_MODEL", "qwen3-4b-instruct")
+        lm_studio_url = current_model_config.lm_studio_url
+        lm_studio_model = current_model_config.lm_studio_model
         
         # Run comprehensive health check
         logger.info("🔍 Running startup health check...")
@@ -84,11 +97,15 @@ async def lifespan(app: FastAPI):
             enable_real_time_monitoring=True
         )
         
-        # Initialize base query engine
+        # Initialize base query engine with model configuration
         base_engine = VintageStoryQueryEngine(
             vector_store_dir=vector_store_dir,
             lm_studio_base_url=lm_studio_url,
-            lm_studio_model=lm_studio_model
+            lm_studio_model=lm_studio_model,
+            embedding_model=current_model_config.embedding_model,
+            reranker_model=current_model_config.reranker_model,
+            embedding_device=current_model_config.embedding_device,
+            reranker_device=current_model_config.reranker_device
         )
         
         # Wrap with monitoring
@@ -163,6 +180,83 @@ class PerformanceMetricsResponse(BaseModel):
     performance_score: float = Field(..., description="Overall performance score")
     alerts: List[Dict[str, Any]] = Field(..., description="Recent performance alerts")
     optimization_recommendations: List[str] = Field(..., description="Performance optimization recommendations")
+
+
+# Model Configuration API Models
+class ModelConfigRequest(BaseModel):
+    """Request model for model configuration endpoint."""
+    embedding_model: Optional[str] = Field(None, description="Embedding model name")
+    embedding_device: Optional[str] = Field(None, description="Device for embedding model (auto, cpu, cuda)")
+    embedding_backend: Optional[str] = Field(None, description="Backend for embedding model (pytorch, onnx, openvino)")
+    reranker_model: Optional[str] = Field(None, description="Reranking model name")
+    reranker_device: Optional[str] = Field(None, description="Device for reranking model (auto, cpu, cuda)")
+    reranker_backend: Optional[str] = Field(None, description="Backend for reranking model (pytorch, onnx, openvino)")
+    lm_studio_url: Optional[str] = Field(None, description="LM Studio API URL")
+    lm_studio_model: Optional[str] = Field(None, description="LM Studio model name")
+    llm_temperature: Optional[float] = Field(None, ge=0.0, le=2.0, description="LLM temperature (0.0-2.0)")
+    llm_max_tokens: Optional[int] = Field(None, gt=0, description="Maximum tokens for LLM generation")
+    llm_top_p: Optional[float] = Field(None, ge=0.0, le=1.0, description="LLM top-p parameter (0.0-1.0)")
+    retrieval_k: Optional[int] = Field(None, gt=0, description="Number of documents to retrieve")
+    rerank_k: Optional[int] = Field(None, gt=0, description="Number of documents to rerank")
+    enable_performance_warnings: Optional[bool] = Field(None, description="Enable performance warnings")
+    performance_target_ms: Optional[float] = Field(None, gt=0, description="Performance target in milliseconds")
+
+
+class ModelInfoResponse(BaseModel):
+    """Response model for model information."""
+    name: str = Field(..., description="Model name")
+    model_type: str = Field(..., description="Model type (embedding, reranker, generation)")
+    size: str = Field(..., description="Model size category (small, medium, large)")
+    speed: str = Field(..., description="Model speed category (fast, medium, slow)")
+    memory_mb: int = Field(..., description="Memory usage in MB")
+    dimensions: Optional[int] = Field(None, description="Embedding dimensions (for embedding models)")
+    max_sequence_length: Optional[int] = Field(None, description="Maximum sequence length")
+    avg_latency_ms: Optional[float] = Field(None, description="Average latency in milliseconds")
+    throughput_queries_per_sec: Optional[float] = Field(None, description="Throughput in queries per second")
+    description: str = Field(..., description="Model description")
+    recommended_use_cases: List[str] = Field(..., description="Recommended use cases")
+    performance_notes: List[str] = Field(..., description="Performance notes")
+    compatibility_notes: List[str] = Field(..., description="Compatibility notes")
+    supports_gpu: bool = Field(..., description="Whether model supports GPU")
+    supports_cpu: bool = Field(..., description="Whether model supports CPU")
+
+
+class ModelListResponse(BaseModel):
+    """Response model for available models endpoint."""
+    models: Dict[str, List[ModelInfoResponse]] = Field(..., description="Available models by type")
+    total_count: int = Field(..., description="Total number of available models")
+    model_types: List[str] = Field(..., description="Available model types")
+
+
+class CurrentModelConfigResponse(BaseModel):
+    """Response model for current model configuration endpoint."""
+    embedding_model: str = Field(..., description="Current embedding model")
+    embedding_device: Optional[str] = Field(..., description="Current embedding device")
+    embedding_backend: str = Field(..., description="Current embedding backend")
+    reranker_model: str = Field(..., description="Current reranking model")
+    reranker_device: Optional[str] = Field(..., description="Current reranking device")
+    reranker_backend: str = Field(..., description="Current reranking backend")
+    lm_studio_url: str = Field(..., description="Current LM Studio URL")
+    lm_studio_model: str = Field(..., description="Current LM Studio model")
+    llm_temperature: float = Field(..., description="Current LLM temperature")
+    llm_max_tokens: int = Field(..., description="Current LLM max tokens")
+    llm_top_p: float = Field(..., description="Current LLM top-p")
+    retrieval_k: int = Field(..., description="Current retrieval k")
+    rerank_k: int = Field(..., description="Current rerank k")
+    enable_performance_warnings: bool = Field(..., description="Performance warnings enabled")
+    performance_target_ms: float = Field(..., description="Performance target in milliseconds")
+    config_source: str = Field(..., description="Configuration source")
+    config_file_path: Optional[str] = Field(..., description="Configuration file path if used")
+
+
+class ModelConfigResponse(BaseModel):
+    """Response model for model configuration endpoint."""
+    success: bool = Field(..., description="Whether configuration was successful")
+    message: str = Field(..., description="Success or error message")
+    validation_result: Optional[Dict[str, Any]] = Field(None, description="Validation results")
+    warnings: List[str] = Field(default_factory=list, description="Configuration warnings")
+    recommendations: List[str] = Field(default_factory=list, description="Configuration recommendations")
+    restart_required: bool = Field(False, description="Whether application restart is required")
 
 
 # Create FastAPI app
@@ -1202,6 +1296,670 @@ async def get_performance_alerts(hours: int = 24):
         raise HTTPException(
             status_code=500,
             detail=f"Failed to retrieve performance alerts: {str(e)}"
+        )
+
+
+# Model Configuration Endpoints
+
+@app.post("/api/configure-models", response_model=ModelConfigResponse)
+async def configure_models(request: ModelConfigRequest):
+    """
+    Configure model settings for runtime model switching.
+    
+    This endpoint allows updating model configurations including embedding models,
+    reranking models, and LM Studio settings. The configuration is validated
+    and applied if valid, with appropriate warnings and recommendations.
+    
+    Args:
+        request: Model configuration request with optional model settings
+        
+    Returns:
+        ModelConfigResponse: Configuration result with validation details
+        
+    Raises:
+        HTTPException: If configuration fails or models are not available
+    """
+    global current_model_config, query_engine
+    
+    if not model_registry or not current_model_config:
+        raise HTTPException(
+            status_code=503,
+            detail="Model configuration system not initialized"
+        )
+    
+    try:
+        logger.info("🔧 Processing model configuration request...")
+        
+        # Create updated configuration by merging current config with request
+        config_dict = current_model_config.__dict__.copy()
+        
+        # Update only provided fields
+        for field, value in request.dict(exclude_unset=True).items():
+            if value is not None:
+                config_dict[field] = value
+        
+        # Create new configuration
+        new_config = ModelConfiguration(**config_dict)
+        new_config.config_source = "api"
+        
+        # Validate the new configuration
+        validator = ModelValidator(model_registry)
+        validation_result = validator.validate_configuration(new_config)
+        
+        # Prepare response data
+        response_data = {
+            "success": validation_result.is_valid,
+            "message": "Configuration updated successfully" if validation_result.is_valid else "Configuration validation failed",
+            "validation_result": {
+                "is_valid": validation_result.is_valid,
+                "errors": validation_result.errors,
+                "warnings": validation_result.warnings,
+                "performance_warnings": validation_result.performance_warnings,
+                "compatibility_issues": validation_result.compatibility_issues,
+                "resource_warnings": validation_result.resource_warnings,
+                "estimated_total_memory_mb": validation_result.estimated_total_memory_mb,
+                "estimated_total_latency_ms": validation_result.estimated_total_latency_ms,
+                "performance_impact_level": validation_result.performance_impact_level
+            },
+            "warnings": validation_result.warnings + validation_result.performance_warnings + validation_result.resource_warnings,
+            "recommendations": validation_result.recommendations,
+            "restart_required": True  # Runtime switching not yet implemented
+        }
+        
+        if validation_result.is_valid:
+            # Update current configuration
+            current_model_config = new_config
+            logger.info("✅ Model configuration updated successfully")
+            
+            # Log configuration changes
+            changes = []
+            for field, value in request.dict(exclude_unset=True).items():
+                if value is not None:
+                    changes.append(f"{field}: {value}")
+            
+            if changes:
+                logger.info(f"Configuration changes: {', '.join(changes)}")
+            
+            # Note: Actual model switching would require restarting the query engine
+            # This is marked as restart_required=True for now
+            response_data["message"] = "Configuration updated successfully. Restart required to apply changes."
+            
+        else:
+            logger.warning(f"Model configuration validation failed: {validation_result.errors}")
+            response_data["message"] = f"Configuration validation failed: {'; '.join(validation_result.errors)}"
+        
+        return ModelConfigResponse(**response_data)
+        
+    except ValueError as e:
+        logger.error(f"Invalid model configuration: {e}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid configuration: {str(e)}"
+        )
+    except Exception as e:
+        logger.error(f"Model configuration failed: {e}")
+        logger.opt(exception=True).debug("Full traceback for model configuration failure")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Configuration failed: {str(e)}"
+        )
+
+
+@app.get("/api/models/available", response_model=ModelListResponse)
+async def list_available_models(model_type: Optional[str] = None):
+    """
+    List all available models with their metadata and performance characteristics.
+    
+    This endpoint returns comprehensive information about available models including
+    performance characteristics, memory usage, speed ratings, and compatibility notes.
+    Results can be filtered by model type.
+    
+    Args:
+        model_type: Optional filter by model type ("embedding", "reranker", "generation")
+        
+    Returns:
+        ModelListResponse: Available models with metadata
+        
+    Raises:
+        HTTPException: If model registry is not available
+    """
+    if not model_registry:
+        raise HTTPException(
+            status_code=503,
+            detail="Model registry not initialized"
+        )
+    
+    try:
+        logger.info(f"📋 Listing available models (type filter: {model_type or 'all'})")
+        
+        # Get models by type or all models
+        if model_type:
+            if model_type not in ["embedding", "reranker", "generation"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid model type: {model_type}. Must be one of: embedding, reranker, generation"
+                )
+            models_dict = {model_type: model_registry.get_models_by_type(model_type)}
+        else:
+            models_dict = {
+                "embedding": model_registry.get_models_by_type("embedding"),
+                "reranker": model_registry.get_models_by_type("reranker"),
+                "generation": model_registry.get_models_by_type("generation")
+            }
+        
+        # Convert ModelInfo objects to response format
+        response_models = {}
+        total_count = 0
+        
+        for mtype, models in models_dict.items():
+            response_models[mtype] = []
+            for model_name, model_info in models.items():
+                model_response = ModelInfoResponse(
+                    name=model_info.name,
+                    model_type=model_info.model_type,
+                    size=model_info.size.value,
+                    speed=model_info.speed.value,
+                    memory_mb=model_info.memory_mb,
+                    dimensions=model_info.dimensions,
+                    max_sequence_length=model_info.max_sequence_length,
+                    avg_latency_ms=model_info.avg_latency_ms,
+                    throughput_queries_per_sec=model_info.throughput_queries_per_sec,
+                    description=model_info.description,
+                    recommended_use_cases=model_info.recommended_use_cases,
+                    performance_notes=model_info.performance_notes,
+                    compatibility_notes=model_info.compatibility_notes,
+                    supports_gpu=model_info.supports_gpu,
+                    supports_cpu=model_info.supports_cpu
+                )
+                response_models[mtype].append(model_response)
+                total_count += 1
+        
+        # Get available model types
+        model_types = list(response_models.keys())
+        
+        logger.info(f"✅ Listed {total_count} models across {len(model_types)} types")
+        
+        return ModelListResponse(
+            models=response_models,
+            total_count=total_count,
+            model_types=model_types
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to list available models: {e}")
+        logger.opt(exception=True).debug("Full traceback for model listing failure")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to list models: {str(e)}"
+        )
+
+
+@app.get("/api/models/current", response_model=CurrentModelConfigResponse)
+async def get_current_configuration():
+    """
+    Get the current model configuration settings.
+    
+    This endpoint returns the complete current model configuration including
+    all model settings, performance parameters, and configuration metadata.
+    
+    Returns:
+        CurrentModelConfigResponse: Current model configuration
+        
+    Raises:
+        HTTPException: If configuration is not available
+    """
+    if not current_model_config:
+        raise HTTPException(
+            status_code=503,
+            detail="Model configuration not initialized"
+        )
+    
+    try:
+        logger.info("📋 Retrieving current model configuration")
+        
+        response = CurrentModelConfigResponse(
+            embedding_model=current_model_config.embedding_model,
+            embedding_device=current_model_config.embedding_device,
+            embedding_backend=current_model_config.embedding_backend.value,
+            reranker_model=current_model_config.reranker_model,
+            reranker_device=current_model_config.reranker_device,
+            reranker_backend=current_model_config.reranker_backend.value,
+            lm_studio_url=current_model_config.lm_studio_url,
+            lm_studio_model=current_model_config.lm_studio_model,
+            llm_temperature=current_model_config.llm_temperature,
+            llm_max_tokens=current_model_config.llm_max_tokens,
+            llm_top_p=current_model_config.llm_top_p,
+            retrieval_k=current_model_config.retrieval_k,
+            rerank_k=current_model_config.rerank_k,
+            enable_performance_warnings=current_model_config.enable_performance_warnings,
+            performance_target_ms=current_model_config.performance_target_ms,
+            config_source=current_model_config.config_source,
+            config_file_path=current_model_config.config_file_path
+        )
+        
+        logger.info("✅ Current model configuration retrieved successfully")
+        return response
+        
+    except Exception as e:
+        logger.error(f"Failed to get current configuration: {e}")
+        logger.opt(exception=True).debug("Full traceback for configuration retrieval failure")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to get current configuration: {str(e)}"
+        )
+
+
+# Runtime Model Switching Endpoints
+
+class ModelSwitchRequest(BaseModel):
+    """Request model for model switching endpoint."""
+    model_name: str = Field(..., description="Name of the new model to switch to")
+    device: Optional[str] = Field(None, description="Device to load model on (auto, cpu, cuda)")
+    backend: Optional[str] = Field(None, description="Backend to use (pytorch, onnx, openvino)")
+    lm_studio_url: Optional[str] = Field(None, description="LM Studio URL (for generation models)")
+    force: bool = Field(False, description="Force switch even with validation warnings")
+
+
+class ModelSwitchResponse(BaseModel):
+    """Response model for model switching endpoint."""
+    success: bool = Field(..., description="Whether the switch was initiated successfully")
+    operation_id: str = Field(..., description="Operation ID for tracking progress")
+    message: str = Field(..., description="Success or error message")
+    estimated_duration_seconds: Optional[float] = Field(None, description="Estimated duration for the switch")
+
+
+class ModelSwitchStatusResponse(BaseModel):
+    """Response model for model switching status endpoint."""
+    operation_id: str = Field(..., description="Operation ID")
+    model_type: str = Field(..., description="Type of model being switched")
+    old_model_name: Optional[str] = Field(None, description="Name of the old model")
+    new_model_name: str = Field(..., description="Name of the new model")
+    status: str = Field(..., description="Current status of the operation")
+    progress_percent: float = Field(..., description="Progress percentage (0-100)")
+    current_step: str = Field(..., description="Current step description")
+    duration: Optional[float] = Field(None, description="Duration so far in seconds")
+    error_message: Optional[str] = Field(None, description="Error message if failed")
+    warnings: List[str] = Field(default_factory=list, description="Warning messages")
+
+
+class ModelMemoryStatusResponse(BaseModel):
+    """Response model for model memory status endpoint."""
+    current_usage_mb: float = Field(..., description="Current memory usage in MB")
+    peak_usage_mb: float = Field(..., description="Peak memory usage in MB")
+    available_mb: float = Field(..., description="Available memory in MB")
+    model_memory_estimates: Dict[str, Optional[str]] = Field(..., description="Memory estimates by model type")
+
+
+@app.post("/api/models/switch/embedding", response_model=ModelSwitchResponse)
+async def switch_embedding_model(request: ModelSwitchRequest):
+    """
+    Switch the embedding model at runtime.
+    
+    This endpoint allows switching the embedding model without restarting the application.
+    The operation is atomic and includes proper cleanup of the old model.
+    
+    Args:
+        request: Model switch request with new model details
+        
+    Returns:
+        ModelSwitchResponse: Operation details and tracking ID
+        
+    Raises:
+        HTTPException: If switching fails or query engine not available
+    """
+    if not query_engine:
+        raise HTTPException(
+            status_code=503,
+            detail="Query engine not initialized"
+        )
+    
+    try:
+        logger.info(f"🔄 Switching embedding model to: {request.model_name}")
+        
+        operation_id = query_engine.switch_embedding_model(
+            new_model_name=request.model_name,
+            device=request.device,
+            backend=request.backend,
+            force=request.force
+        )
+        
+        return ModelSwitchResponse(
+            success=True,
+            operation_id=operation_id,
+            message=f"Embedding model switch to '{request.model_name}' initiated successfully",
+            estimated_duration_seconds=30.0  # Rough estimate
+        )
+        
+    except Exception as e:
+        logger.error(f"Failed to switch embedding model: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to switch embedding model: {str(e)}"
+        )
+
+
+@app.post("/api/models/switch/reranker", response_model=ModelSwitchResponse)
+async def switch_reranker_model(request: ModelSwitchRequest):
+    """
+    Switch the reranker model at runtime.
+    
+    This endpoint allows switching the reranker model without restarting the application.
+    The operation is atomic and includes proper cleanup of the old model.
+    
+    Args:
+        request: Model switch request with new model details
+        
+    Returns:
+        ModelSwitchResponse: Operation details and tracking ID
+        
+    Raises:
+        HTTPException: If switching fails or query engine not available
+    """
+    if not query_engine:
+        raise HTTPException(
+            status_code=503,
+            detail="Query engine not initialized"
+        )
+    
+    try:
+        logger.info(f"🔄 Switching reranker model to: {request.model_name}")
+        
+        operation_id = query_engine.switch_reranker_model(
+            new_model_name=request.model_name,
+            device=request.device,
+            backend=request.backend,
+            force=request.force
+        )
+        
+        return ModelSwitchResponse(
+            success=True,
+            operation_id=operation_id,
+            message=f"Reranker model switch to '{request.model_name}' initiated successfully",
+            estimated_duration_seconds=20.0  # Rough estimate
+        )
+        
+    except Exception as e:
+        logger.error(f"Failed to switch reranker model: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to switch reranker model: {str(e)}"
+        )
+
+
+@app.post("/api/models/switch/generation", response_model=ModelSwitchResponse)
+async def switch_generation_model(request: ModelSwitchRequest):
+    """
+    Switch the generation model at runtime.
+    
+    This endpoint allows switching the generation model (LM Studio) without restarting
+    the application. The operation validates the model is available in LM Studio.
+    
+    Args:
+        request: Model switch request with new model details
+        
+    Returns:
+        ModelSwitchResponse: Operation details and tracking ID
+        
+    Raises:
+        HTTPException: If switching fails or query engine not available
+    """
+    if not query_engine:
+        raise HTTPException(
+            status_code=503,
+            detail="Query engine not initialized"
+        )
+    
+    try:
+        logger.info(f"🔄 Switching generation model to: {request.model_name}")
+        
+        operation_id = query_engine.switch_generation_model(
+            new_model_name=request.model_name,
+            lm_studio_url=request.lm_studio_url,
+            force=request.force
+        )
+        
+        return ModelSwitchResponse(
+            success=True,
+            operation_id=operation_id,
+            message=f"Generation model switch to '{request.model_name}' initiated successfully",
+            estimated_duration_seconds=10.0  # Rough estimate
+        )
+        
+    except Exception as e:
+        logger.error(f"Failed to switch generation model: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to switch generation model: {str(e)}"
+        )
+
+
+@app.get("/api/models/switch/status/{operation_id}", response_model=ModelSwitchStatusResponse)
+async def get_model_switch_status(operation_id: str):
+    """
+    Get the status of a model switching operation.
+    
+    This endpoint provides real-time status updates for model switching operations
+    including progress, current step, and any errors or warnings.
+    
+    Args:
+        operation_id: ID of the switching operation
+        
+    Returns:
+        ModelSwitchStatusResponse: Current status of the operation
+        
+    Raises:
+        HTTPException: If operation not found or query engine not available
+    """
+    if not query_engine:
+        raise HTTPException(
+            status_code=503,
+            detail="Query engine not initialized"
+        )
+    
+    try:
+        progress = query_engine.get_model_switching_status(operation_id)
+        
+        if not progress:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Operation '{operation_id}' not found"
+            )
+        
+        return ModelSwitchStatusResponse(
+            operation_id=progress.operation_id,
+            model_type=progress.model_type.value,
+            old_model_name=progress.old_model_name,
+            new_model_name=progress.new_model_name,
+            status=progress.status.value,
+            progress_percent=progress.progress_percent,
+            current_step=progress.current_step,
+            duration=progress.duration,
+            error_message=progress.error_message,
+            warnings=progress.warnings
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get switch status: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to get switch status: {str(e)}"
+        )
+
+
+@app.get("/api/models/switch/status", response_model=List[ModelSwitchStatusResponse])
+async def get_all_model_switch_status():
+    """
+    Get the status of all model switching operations.
+    
+    This endpoint returns the status of all active and recent model switching
+    operations for monitoring and debugging purposes.
+    
+    Returns:
+        List[ModelSwitchStatusResponse]: Status of all operations
+        
+    Raises:
+        HTTPException: If query engine not available
+    """
+    if not query_engine:
+        raise HTTPException(
+            status_code=503,
+            detail="Query engine not initialized"
+        )
+    
+    try:
+        all_progress = query_engine.get_model_switching_status()
+        
+        if not all_progress:
+            return []
+        
+        return [
+            ModelSwitchStatusResponse(
+                operation_id=progress.operation_id,
+                model_type=progress.model_type.value,
+                old_model_name=progress.old_model_name,
+                new_model_name=progress.new_model_name,
+                status=progress.status.value,
+                progress_percent=progress.progress_percent,
+                current_step=progress.current_step,
+                duration=progress.duration,
+                error_message=progress.error_message,
+                warnings=progress.warnings
+            )
+            for progress in all_progress
+        ]
+        
+    except Exception as e:
+        logger.error(f"Failed to get all switch status: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to get all switch status: {str(e)}"
+        )
+
+
+@app.delete("/api/models/switch/{operation_id}")
+async def cancel_model_switch(operation_id: str):
+    """
+    Cancel an ongoing model switching operation.
+    
+    This endpoint attempts to cancel a model switching operation that is in progress.
+    Operations can only be cancelled during certain phases (preparing, loading).
+    
+    Args:
+        operation_id: ID of the operation to cancel
+        
+    Returns:
+        Dict with cancellation result
+        
+    Raises:
+        HTTPException: If operation not found or cannot be cancelled
+    """
+    if not query_engine:
+        raise HTTPException(
+            status_code=503,
+            detail="Query engine not initialized"
+        )
+    
+    try:
+        success = query_engine.model_switcher.cancel_operation(operation_id)
+        
+        if success:
+            return {
+                "success": True,
+                "message": f"Operation '{operation_id}' cancelled successfully"
+            }
+        else:
+            return {
+                "success": False,
+                "message": f"Operation '{operation_id}' could not be cancelled (not found or already complete)"
+            }
+        
+    except Exception as e:
+        logger.error(f"Failed to cancel operation: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to cancel operation: {str(e)}"
+        )
+
+
+@app.get("/api/models/memory", response_model=ModelMemoryStatusResponse)
+async def get_model_memory_status():
+    """
+    Get current model memory usage status.
+    
+    This endpoint provides information about current memory usage by models,
+    peak usage, and available memory for monitoring and optimization.
+    
+    Returns:
+        ModelMemoryStatusResponse: Memory usage information
+        
+    Raises:
+        HTTPException: If query engine not available
+    """
+    if not query_engine:
+        raise HTTPException(
+            status_code=503,
+            detail="Query engine not initialized"
+        )
+    
+    try:
+        memory_status = query_engine.get_model_memory_status()
+        
+        return ModelMemoryStatusResponse(
+            current_usage_mb=memory_status["current_usage_mb"],
+            peak_usage_mb=memory_status["peak_usage_mb"],
+            available_mb=memory_status["available_mb"],
+            model_memory_estimates=memory_status["model_memory_estimates"]
+        )
+        
+    except Exception as e:
+        logger.error(f"Failed to get memory status: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to get memory status: {str(e)}"
+        )
+
+
+@app.post("/api/models/cleanup")
+async def cleanup_completed_operations(max_age_hours: float = 1.0):
+    """
+    Clean up completed model switching operations.
+    
+    This endpoint removes completed operations older than the specified age
+    to free up memory and keep the operation history manageable.
+    
+    Args:
+        max_age_hours: Maximum age of completed operations to keep (default: 1 hour)
+        
+    Returns:
+        Dict with cleanup result
+        
+    Raises:
+        HTTPException: If query engine not available
+    """
+    if not query_engine:
+        raise HTTPException(
+            status_code=503,
+            detail="Query engine not initialized"
+        )
+    
+    try:
+        max_age_seconds = max_age_hours * 3600
+        query_engine.model_switcher.cleanup_completed_operations(max_age_seconds)
+        
+        return {
+            "success": True,
+            "message": f"Cleaned up completed operations older than {max_age_hours} hours"
+        }
+        
+    except Exception as e:
+        logger.error(f"Failed to cleanup operations: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to cleanup operations: {str(e)}"
         )
 
 

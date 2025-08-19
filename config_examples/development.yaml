@@ -1,0 +1,30 @@
+# Development Configuration
+# This configuration is optimized for development and testing
+# Uses fast models with extensive logging and warnings enabled
+
+models:
+  embedding:
+    name: "all-MiniLM-L6-v2"  # Fast model for development
+    device: "auto"  # Auto-detect best device
+    backend: "pytorch"  # PyTorch for debugging
+    
+  reranker:
+    name: "cross-encoder/ms-marco-MiniLM-L6-v2"  # Fast reranker
+    device: "auto"  # Auto-detect best device
+    backend: "pytorch"  # PyTorch for debugging
+    
+  generation:
+    lm_studio_url: "http://localhost:1234/v1"
+    model_name: "qwen3-4b-instruct"
+    temperature: 0.1  # Low temperature for consistent results during testing
+    max_tokens: 200  # Short responses for quick testing
+    top_p: 0.9  # High top_p for diverse testing
+
+retrieval:
+  k: 5  # Fewer documents for faster testing
+  rerank_k: 3  # Fewer reranked documents for speed
+
+performance:
+  enable_warnings: true  # Enable all warnings for development
+  target_latency_ms: 100.0  # Standard target
+  memory_limit_mb: 2048  # Conservative for development machines

@@ -1,0 +1,30 @@
+# Quality-Optimized Configuration
+# This configuration prioritizes answer quality over speed
+# Suitable for research, analysis, or when accuracy is more important than response time
+
+models:
+  embedding:
+    name: "all-mpnet-base-v2"  # Higher quality embedding model
+    device: "cuda"  # Use GPU for better performance
+    backend: "pytorch"  # PyTorch for maximum compatibility
+    
+  reranker:
+    name: "cross-encoder/ms-marco-MiniLM-L12-v2"  # Higher quality reranker
+    device: "cuda"  # Use GPU for better performance
+    backend: "pytorch"  # PyTorch for maximum compatibility
+    
+  generation:
+    lm_studio_url: "http://localhost:1234/v1"
+    model_name: "qwen3-4b-instruct"  # High-quality model
+    temperature: 0.7  # Balanced temperature for quality
+    max_tokens: 800  # Longer responses for comprehensive answers
+    top_p: 0.8  # Balanced sampling for quality
+
+retrieval:
+  k: 15  # More documents for better context
+  rerank_k: 8  # More reranked documents for quality
+
+performance:
+  enable_warnings: true
+  target_latency_ms: 200.0  # More relaxed latency target
+  memory_limit_mb: 8192  # Higher memory limit for quality models

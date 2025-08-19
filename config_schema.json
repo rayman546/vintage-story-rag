@@ -1,0 +1,266 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Vintage Story RAG Configuration Schema",
+  "description": "JSON Schema for validating Vintage Story RAG YAML configuration files",
+  "type": "object",
+  "properties": {
+    "models": {
+      "type": "object",
+      "properties": {
+        "embedding": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "enum": [
+                "all-MiniLM-L6-v2",
+                "all-mpnet-base-v2", 
+                "all-distilroberta-v1"
+              ],
+              "description": "Embedding model name from sentence-transformers"
+            },
+            "device": {
+              "type": "string",
+              "enum": ["auto", "cpu", "cuda"],
+              "default": "auto",
+              "description": "Device for model inference"
+            },
+            "backend": {
+              "type": "string",
+              "enum": ["pytorch", "onnx", "openvino"],
+              "default": "pytorch",
+              "description": "Inference backend"
+            }
+          },
+          "required": ["name"],
+          "additionalProperties": false
+        },
+        "reranker": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "enum": [
+                "cross-encoder/ms-marco-MiniLM-L6-v2",
+                "cross-encoder/ms-marco-MiniLM-L12-v2"
+              ],
+              "description": "Cross-encoder reranking model name"
+            },
+            "device": {
+              "type": "string",
+              "enum": ["auto", "cpu", "cuda"],
+              "default": "auto",
+              "description": "Device for model inference"
+            },
+            "backend": {
+              "type": "string",
+              "enum": ["pytorch", "onnx", "openvino"],
+              "default": "pytorch",
+              "description": "Inference backend"
+            }
+          },
+          "required": ["name"],
+          "additionalProperties": false
+        },
+        "generation": {
+          "type": "object",
+          "properties": {
+            "lm_studio_url": {
+              "type": "string",
+              "pattern": "^https?://",
+              "description": "LM Studio API endpoint URL"
+            },
+            "model_name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Model name in LM Studio"
+            },
+            "api_key": {
+              "type": "string",
+              "default": "lm-studio",
+              "description": "API key for LM Studio"
+            },
+            "temperature": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 2.0,
+              "default": 0.7,
+              "description": "Generation temperature"
+            },
+            "max_tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8192,
+              "default": 500,
+              "description": "Maximum tokens to generate"
+            },
+            "top_p": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0,
+              "default": 0.8,
+              "description": "Top-p sampling parameter"
+            }
+          },
+          "required": ["lm_studio_url", "model_name"],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "retrieval": {
+      "type": "object",
+      "properties": {
+        "k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10,
+          "description": "Number of documents to retrieve"
+        },
+        "rerank_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 5,
+          "description": "Number of documents to rerank"
+        }
+      },
+      "additionalProperties": false
+    },
+    "performance": {
+      "type": "object",
+      "properties": {
+        "enable_warnings": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable performance warnings"
+        },
+        "target_latency_ms": {
+          "type": "number",
+          "minimum": 1.0,
+          "maximum": 10000.0,
+          "default": 100.0,
+          "description": "Target response latency in milliseconds"
+        },
+        "memory_limit_mb": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 32768,
+          "default": 4096,
+          "description": "Memory limit in megabytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "embedding_model": {
+      "type": "string",
+      "enum": [
+        "all-MiniLM-L6-v2",
+        "all-mpnet-base-v2",
+        "all-distilroberta-v1"
+      ],
+      "description": "Flat structure: embedding model name"
+    },
+    "embedding_device": {
+      "type": "string",
+      "enum": ["auto", "cpu", "cuda"],
+      "description": "Flat structure: embedding device"
+    },
+    "embedding_backend": {
+      "type": "string",
+      "enum": ["pytorch", "onnx", "openvino"],
+      "description": "Flat structure: embedding backend"
+    },
+    "reranker_model": {
+      "type": "string",
+      "enum": [
+        "cross-encoder/ms-marco-MiniLM-L6-v2",
+        "cross-encoder/ms-marco-MiniLM-L12-v2"
+      ],
+      "description": "Flat structure: reranker model name"
+    },
+    "reranker_device": {
+      "type": "string",
+      "enum": ["auto", "cpu", "cuda"],
+      "description": "Flat structure: reranker device"
+    },
+    "reranker_backend": {
+      "type": "string",
+      "enum": ["pytorch", "onnx", "openvino"],
+      "description": "Flat structure: reranker backend"
+    },
+    "lm_studio_url": {
+      "type": "string",
+      "pattern": "^https?://",
+      "description": "Flat structure: LM Studio URL"
+    },
+    "lm_studio_model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Flat structure: LM Studio model name"
+    },
+    "llm_temperature": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "description": "Flat structure: generation temperature"
+    },
+    "llm_max_tokens": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8192,
+      "description": "Flat structure: max tokens"
+    },
+    "llm_top_p": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Flat structure: top-p sampling"
+    },
+    "retrieval_k": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "description": "Flat structure: retrieval count"
+    },
+    "rerank_k": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "description": "Flat structure: rerank count"
+    },
+    "enable_performance_warnings": {
+      "type": "boolean",
+      "description": "Flat structure: enable warnings"
+    },
+    "performance_target_ms": {
+      "type": "number",
+      "minimum": 1.0,
+      "maximum": 10000.0,
+      "description": "Flat structure: performance target"
+    },
+    "memory_limit_mb": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 32768,
+      "description": "Flat structure: memory limit"
+    }
+  },
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "description": "Nested structure with models section",
+      "required": ["models"]
+    },
+    {
+      "description": "Flat structure with direct properties",
+      "anyOf": [
+        {"required": ["embedding_model"]},
+        {"required": ["reranker_model"]},
+        {"required": ["lm_studio_url"]},
+        {"required": ["lm_studio_model"]}
+      ]
+    }
+  ]
+}
